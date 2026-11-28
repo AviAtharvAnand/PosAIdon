@@ -430,7 +430,7 @@ def analyze_dataset_wide(question, force=False):
             )
 
         if (ph_sites["median_ph"] >= PH_KIT_CAP).any():
-            summary.append(PH_CAP_NOTE + " Sites tied at a median of 10 may differ in true pH.")
+            summary.append(_ph_cap_note() + " Sites tied at a median of 10 may differ in true pH.")
 
     else:
         def _span(first, last):
@@ -556,7 +556,7 @@ def analyze_dataset_summary():
             f"most common value {mode:g} ({(values == mode).sum():,} readings)"
         )
         if col == "ph_clean":
-            lines.append("  " + PH_CAP_NOTE)
+            lines.append("  " + _ph_cap_note())
         rule = BAND_RULES.get(col)
         if rule:
             band_fn, order = rule
@@ -910,15 +910,23 @@ def _month_from_text(question):
     return None
 
 
-# pH readings pile up at exactly 10 across the dataset (192 at 10.0, 13 at 9.9,
+# pH readings pile up at exactly 10 across the dataset (190 at 10.0, 10 at 9.9,
 # only 9 above 10), consistent with 10 being the top of a field kit's color scale.
+# Counts are computed from the CSV so the note never goes stale.
 PH_KIT_CAP = 10.0
-PH_CAP_NOTE = (
-    "KIT-CAP CAVEAT: pH 10 appears to be the top of the field test kit scale "
-    "(dataset-wide, 192 readings are exactly 10 but only 9 are above 10), so a "
-    "reading of 10 may be capped and the true pH could be higher. Mention this "
-    "whenever pH values or medians of 10 are reported."
-)
+
+
+@lru_cache(maxsize=1)
+def _ph_cap_note():
+    ph = _load()["ph_clean"]
+    at_cap = int((ph == PH_KIT_CAP).sum())
+    above = int((ph > PH_KIT_CAP).sum())
+    return (
+        "KIT-CAP CAVEAT: pH 10 appears to be the top of the field test kit scale "
+        f"(dataset-wide, {at_cap:,} readings are exactly 10 but only {above:,} are above 10), "
+        "so a reading of 10 may be capped and the true pH could be higher. Mention this "
+        "whenever pH values or medians of 10 are reported."
+    )
 
 
 def _kit_cap_lines(rows, col):
@@ -927,7 +935,7 @@ def _kit_cap_lines(rows, col):
     at_cap = int((rows[col] == PH_KIT_CAP).sum())
     if not at_cap:
         return []
-    return [f"{at_cap} of {len(rows)} pH readings here are exactly {PH_KIT_CAP:g}. " + PH_CAP_NOTE]
+    return [f"{at_cap} of {len(rows)} pH readings here are exactly {PH_KIT_CAP:g}. " + _ph_cap_note()]
 
 
 def _band_lines(rows, col, unit, median):

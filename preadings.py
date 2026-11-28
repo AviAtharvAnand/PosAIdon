@@ -27,6 +27,69 @@ def _combo_tokens(name):
     return {tuple(part.strip().rsplit(" ", 1)) for part in name.split(",")}
 
 
+import re
+
+# Free-text detection of Sheet 2 combinations, so the exact row can be pinned
+# into the LLM context instead of relying on vector search alone.
+_PARAM_WORDS = {
+    "temperature": "Temperature", "temp": "Temperature",
+    "oxygen": "DO", "do": "DO",
+    "ph": "pH",
+    "turbidity": "Turbidity",
+}
+_HIGH_WORDS = {"high", "higher", "elevated", "warm", "warmer", "hot", "hotter"}
+_LOW_WORDS = {"low", "lower", "cold", "colder", "cool", "cooler"}
+# Words that name both a parameter and a direction on their own.
+_IMPLIED = {
+    "clear": ("Turbidity", "Low"), "murky": ("Turbidity", "High"),
+    "cloudy": ("Turbidity", "High"), "muddy": ("Turbidity", "High"),
+    "warm": ("Temperature", "High"), "hot": ("Temperature", "High"),
+    "cold": ("Temperature", "Low"), "cool": ("Temperature", "Low"),
+}
+_WINDOW = 5
+
+
+def combinations_in_text(text):
+    """Sheet 2 combination names described in a free-text question, largest first."""
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    directions = {}
+    for i, token in enumerate(tokens):
+        param = _PARAM_WORDS.get(token)
+        if param is None:
+            continue
+        # "do" is also a verb: only count it next to a direction or "and"/"is".
+        if token == "do" and not any(
+            t in _HIGH_WORDS | _LOW_WORDS | {"is", "are", "and", "both"}
+            for t in tokens[i + 1:i + 3]
+        ):
+            continue
+        best = None  # (distance, prefers_right, direction)
+        for j in range(max(0, i - _WINDOW), min(len(tokens), i + _WINDOW + 1)):
+            word = tokens[j]
+            if word in _HIGH_WORDS:
+                direction = "High"
+            elif word in _LOW_WORDS:
+                direction = "Low"
+            else:
+                continue
+            # Temperature words (warm/cold) describe temperature, not other parameters.
+            if param != "Temperature" and word in _IMPLIED:
+                continue
+            key = (abs(j - i), 0 if j > i else 1, direction)
+            if best is None or key < best:
+                best = key
+        if best:
+            directions.setdefault(param, best[2])
+    for i, token in enumerate(tokens):
+        implied = _IMPLIED.get(token)
+        if implied and implied[0] not in directions:
+            # "warm"/"cold" only imply temperature when no other parameter owns them.
+            directions[implied[0]] = implied[1]
+    found = set(directions.items())
+    matches = [name for name in COMBINATIONS if _combo_tokens(name) <= found]
+    return sorted(matches, key=lambda name: -len(_combo_tokens(name)))
+
+
 def _ph(value):
     if value < 6.5:
         return "Too low (acidic)", "Low", "pH below 6.5"

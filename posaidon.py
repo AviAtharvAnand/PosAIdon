@@ -1,6 +1,6 @@
 import os
 import streamlit as st
-from psearch import search
+from psearch import search, chunks as ALL_CHUNKS
 from dotenv import load_dotenv
 from openai import OpenAI
 from openai import BadRequestError
@@ -11,7 +11,7 @@ import httpx
 import re
 from panalyze import analyze_question
 from prouter import interpret_question
-from preadings import classify_readings, format_readings_message
+from preadings import classify_readings, format_readings_message, combinations_in_text
 import pandas as pd
 from pathlib import Path
 
@@ -156,6 +156,16 @@ system_prompt ={
                   matches the question: for two or three parameters together, use the
                   "Sheet 2 — Interacting parameter combinations" section for that exact
                   combination before single-parameter rules.
+                - When MATCHED DICTIONARY COMBINATION ROW(S) are named, list that row's
+                  "Potential issues (hypotheses)" using exactly the names written in it.
+                  Do not add or rename causes using single-parameter sections.
+                - Questions about pollution sources (a factory, farm, construction site,
+                  discharge) are in scope. MonitorWater readings cannot identify who or what
+                  is polluting a site: say so, describe what the site's readings show, give
+                  possible causes from the dictionary as hypotheses, and suggest next steps
+                  (sample upstream and downstream, record nearby outfalls or land use, report
+                  concerns to the local environmental authority). Never name a specific
+                  business as the source.
                 - When a raw value is given without site history, give its "Sheet 3 —
                   Individual parameter raw-value reference bands" category, and note when
                   Sheet 1 prefers z-scores against the same site and season.
@@ -325,6 +335,24 @@ OFF_TOPIC_REPLY = (
     "parameter means."
 )
 
+WATER_TERMS = re.compile(
+    r"\b(water\w*|pollut\w*|contamin\w*|creeks?|rivers?|lakes?|streams?|ponds?|"
+    r"estuar\w*|lagoons?|harbou?rs?|watersheds?|runoff|discharge\w*|outfalls?|"
+    r"sewage|ph|oxygen|turbidity|nitrates?|phosphates?|salinity|coliform|"
+    r"monitoring|sites?)\b",
+    re.IGNORECASE,
+)
+
+
+def combination_chunk(name):
+    """The EarthEcho Sheet 2 chunk for one combination name, ready to send."""
+    for chunk in ALL_CHUNKS:
+        if (chunk.get("section") == name
+                and chunk["id"].startswith("PosAIdon_EarthEcho_Analysis_Dictionary")):
+            return {**chunk, "score": 0.0, "rank_score": -1.0}
+    return None
+
+
 STOP_WORDS = {
     "a", "an", "the", "is", "are", "i", "you", "we",
     "do", "does", "did", "can", "could", "would", "should",
@@ -430,7 +458,7 @@ def token_stream(messages):
         messages=messages,
         stream=True,
         timeout=60,
-        temperature=0.8,
+        temperature=0.0,
         extra_body={
             "chat_template_kwargs": {
                 "enable_thinking": False
@@ -526,7 +554,12 @@ if prompt:
                 st.session_state["last_water_query"] = standalone_query
 
             # Clearly off-topic requests get a fixed decline: no search, no LLM.
+            # Safety net: anything mentioning water topics is never declined.
             off_topic = plan.get("task") == "off_topic"
+            if off_topic and WATER_TERMS.search(prompt):
+                print("Router said off_topic but question mentions water topics; answering.", flush=True)
+                plan["task"] = "none"
+                off_topic = False
 
             search_query = (
                 readings["search_query"] if readings
@@ -550,6 +583,20 @@ if prompt:
 
             # Chunks are single sections now (~800 chars), so send a few more.
             chunks = reranked[:8]
+
+            # Pin the exact Sheet 2 row(s) the question describes, so the answer
+            # quotes that row rather than blending single-parameter sections.
+            matched_combos = []
+            if not off_topic:
+                matched_combos = (
+                    readings["combinations"] if readings
+                    else combinations_in_text(standalone_query)
+                )
+                pinned = [pin for name in matched_combos if (pin := combination_chunk(name))]
+                if pinned:
+                    pinned_texts = {pin["text"] for pin in pinned}
+                    chunks = pinned + [c for c in chunks if c["text"] not in pinned_texts][:8 - len(pinned)]
+                print("MATCHED COMBINATIONS:", matched_combos, flush=True)
 
             print(f"Original question: {prompt}", flush=True)
             print(f"Rewritten search query: {search_query}", flush=True)
@@ -586,6 +633,14 @@ if prompt:
         )
     if readings:
         context = readings["context"] + "\n\n" + context
+    if matched_combos:
+        context = (
+            "MATCHED DICTIONARY COMBINATION ROW(S) (EarthEcho Sheet 2): "
+            + "; ".join(matched_combos)
+            + ". List that row's \"Potential issues (hypotheses)\" using exactly the names "
+            "written in it; do not add causes from single-parameter sections.\n\n"
+            + context
+        )
     print("\n" + "=" * 80, flush=True)
     print("FULL CONTEXT SENT TO LLM", flush=True)
     print("=" * 80, flush=True)

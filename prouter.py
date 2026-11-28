@@ -41,7 +41,7 @@ Return ONLY a JSON object with exactly these keys:
       // wqi: water quality index / score / rating
       // none: needs_csv is false but the question is about water, water quality, aquatic ecosystems, the environment, monitoring, or this app (also greetings and thanks)
       // off_topic: CLEARLY unrelated to water/environment/this app: e.g. poems, stories or jokes about other subjects, coding help, cryptocurrency, sports, homework on other subjects, general chit-chat requests. If in doubt, use "none", not "off_topic". Set needs_csv false.
-      // NEVER off_topic: health or safety questions involving water exposure (drinking, swimming, symptoms after contact) -> "none", so the answer can point the user to a doctor or local health authority; creative or educational requests ABOUT water (a poem about rivers) -> "none".
+      // NEVER off_topic: health or safety questions involving water exposure (drinking, swimming, symptoms after contact) -> "none", so the answer can point the user to a doctor or local health authority; creative or educational requests ABOUT water (a poem about rivers) -> "none"; questions about pollution, its sources or who is responsible (factories, farms, construction, sewage, discharge, runoff), or how to report pollution -> "none", or "values" with the site if a monitoring site is named.
   "site": string | null,          // the monitoring site exactly as the user named it (after resolving references), else null
   "parameters": [ "ph" | "dissolved_oxygen" | "temperature" | "turbidity" | "salinity" | "nitrate" | "nitrite" | "phosphate" | "fecal_coliform" ],  // [] means not specified (use all)
   "start_year": integer | null,
@@ -77,6 +77,10 @@ Q: Can you write a Python function to sort a list?
 {"standalone_question":"Can you write a Python function to sort a list?","needs_csv":false,"task":"off_topic","site":null,"parameters":[],"start_year":null,"end_year":null,"last_n_years":null,"month":null,"wants_chart":false}
 Q: I swam in a lake and now I have a rash. What should I do?
 {"standalone_question":"I swam in a lake and now I have a rash. What should I do?","needs_csv":false,"task":"none","site":null,"parameters":[],"start_year":null,"end_year":null,"last_n_years":null,"month":null,"wants_chart":false}
+Q: Which nearby factory is polluting Lean Ave.?
+{"standalone_question":"Which nearby factory is polluting Lean Ave.?","needs_csv":true,"task":"values","site":"Lean Ave.","parameters":[],"start_year":null,"end_year":null,"last_n_years":null,"month":null,"wants_chart":false}
+Q: Who should I report a sewage smell at my local creek to?
+{"standalone_question":"Who should I report a sewage smell at my local creek to?","needs_csv":false,"task":"none","site":null,"parameters":[],"start_year":null,"end_year":null,"last_n_years":null,"month":null,"wants_chart":false}
 Q: Why do fish die when oxygen is low?
 {"standalone_question":"Why do fish die when oxygen is low?","needs_csv":false,"task":"none","site":null,"parameters":[],"start_year":null,"end_year":null,"last_n_years":null,"month":null,"wants_chart":false}
 Q: which sites have the highest pH?
