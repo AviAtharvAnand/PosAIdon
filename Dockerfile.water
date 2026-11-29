@@ -15,6 +15,7 @@ COPY psearch.py .
 COPY panalyze.py .
 COPY prouter.py .
 COPY preadings.py .
+COPY pquery.py .
 
 # Copy water quality knowledge and indexed data
 COPY water_data/ ./water_data/

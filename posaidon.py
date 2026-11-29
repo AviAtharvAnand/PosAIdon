@@ -23,9 +23,47 @@ st.set_page_config(page_title="PosAIdon", page_icon="🔱")
 st.title("🔱 PosAIdon", anchor = False)
 st.caption("Your AI-Power Water Quality Intelligence System.")
 
+# While an answer is generating, every input is disabled: any click or keystroke
+# would rerun the script and cut the answer off. Callbacks set the flag BEFORE
+# the run that generates, so the widgets below are already drawn disabled.
+busy = st.session_state.setdefault("generating", False)
+
+
+def _start_generating():
+    st.session_state["generating"] = True
+
+
+def _submit_chat():
+    # A disabled chat_input returns None, so keep the text before it is disabled.
+    text = (st.session_state.get("chat_prompt") or "").strip()
+    if text:
+        st.session_state["queued_prompt"] = text
+        st.session_state.pop("pending_readings", None)
+        _start_generating()
+
+
+def _submit_readings():
+    state = st.session_state
+    reading_values = dict(
+        ph=state.get("r_ph"), do_mg_l=state.get("r_do"),
+        turbidity=state.get("r_turb"), turbidity_unit=state.get("r_unit", "JTU"),
+        temp_c=state.get("r_temp"), notes=state.get("r_notes", ""),
+    )
+    try:
+        classified = classify_readings(**reading_values)
+    except ValueError as error:
+        state["readings_warning"] = str(error)
+        return
+    state["pending_readings"] = {
+        "message": format_readings_message(**reading_values),
+        **classified,
+    }
+    _start_generating()
+
+
 with st.sidebar:
     st.header("Settings")
-    if st.button("🗑️ Clear chat"):
+    if st.button("🗑️ Clear chat", disabled=busy):
         st.session_state.pop("messages", None)
         st.session_state.pop("last_water_query", None)
         st.rerun()
@@ -47,7 +85,8 @@ with st.sidebar:
                 file_name="monitorwater_cleaned.csv",
                 mime="text/csv",
                 icon=":material/download:",
-                use_container_width=True
+                use_container_width=True,
+                disabled=busy,
             )
 
         st.caption(
@@ -61,48 +100,38 @@ with st.sidebar:
 
     with st.expander("🧪 Analyze my readings"):
         with st.form("readings_form", border=False):
-            ph_value = st.number_input(
-                "pH", min_value=0.0, max_value=14.0,
-                value=None, step=0.1, placeholder="e.g. 7.2"
+            st.number_input(
+                "pH", min_value=0.0, max_value=14.0, key="r_ph",
+                value=None, step=0.1, placeholder="e.g. 7.2", disabled=busy
             )
-            do_value = st.number_input(
-                "Dissolved oxygen (mg/L)", min_value=0.0,
-                value=None, step=0.1, placeholder="e.g. 6.5"
+            st.number_input(
+                "Dissolved oxygen (mg/L)", min_value=0.0, key="r_do",
+                value=None, step=0.1, placeholder="e.g. 6.5", disabled=busy
             )
-            turbidity_value = st.number_input(
-                "Turbidity", min_value=0.0,
-                value=None, step=1.0, placeholder="e.g. 20"
+            st.number_input(
+                "Turbidity", min_value=0.0, key="r_turb",
+                value=None, step=1.0, placeholder="e.g. 20", disabled=busy
             )
-            turbidity_unit = st.radio(
-                "Turbidity unit", ["JTU", "NTU"], horizontal=True
+            st.radio(
+                "Turbidity unit", ["JTU", "NTU"], horizontal=True,
+                key="r_unit", disabled=busy
             )
-            temp_value = st.number_input(
+            st.number_input(
                 "Water temperature (°C)", min_value=-5.0, max_value=50.0,
-                value=None, step=0.5, placeholder="e.g. 22"
+                key="r_temp", value=None, step=0.5, placeholder="e.g. 22",
+                disabled=busy
             )
-            readings_notes = st.text_area(
-                "Notes (optional)",
+            st.text_area(
+                "Notes (optional)", key="r_notes", disabled=busy,
                 placeholder="What do you think may be causing these readings?"
             )
-            submitted = st.form_submit_button(
-                "Analyze readings", use_container_width=True
+            st.form_submit_button(
+                "Analyze readings", use_container_width=True,
+                on_click=_submit_readings, disabled=busy
             )
 
-        if submitted:
-            reading_values = dict(
-                ph=ph_value, do_mg_l=do_value, turbidity=turbidity_value,
-                turbidity_unit=turbidity_unit, temp_c=temp_value,
-                notes=readings_notes,
-            )
-            try:
-                classified = classify_readings(**reading_values)
-            except ValueError as error:
-                st.warning(str(error))
-            else:
-                st.session_state["pending_readings"] = {
-                    "message": format_readings_message(**reading_values),
-                    **classified,
-                }
+        if "readings_warning" in st.session_state:
+            st.warning(st.session_state.pop("readings_warning"))
         st.caption(
             "Leave a field blank if you didn't measure it. Bands follow the "
             "EarthEcho Analysis Dictionary and are not safety standards."
@@ -140,6 +169,16 @@ system_prompt ={
                 water-quality measurements.
                 - Explain limitations caused by sparse or uneven sampling.
                 - Do not generalize rankings into water-safety conclusions.
+                - Only state counts, percentages or statistics that appear in MONITORWATER
+                  CSV ANALYSIS. If a requested number is not there, say this analysis did not
+                  compute it; never estimate, infer or guess a count.
+                - Never say the dataset "does not record", "doesn't include" or "has no" a
+                  field. DATASET FIELDS lists what exists; if a breakdown is missing, say this
+                  analysis did not include it.
+                - When a CUSTOM QUERY RESULT is provided, answer from it directly, report every
+                  tied group, and include its unit and data-quality notes.
+                - Dissolved oxygen in mg/L and ppm may be combined (ppm ≈ mg/L in dilute
+                  freshwater). When they are, say so and give both counts.
 
                 When interpreting water-quality observations:
                 - Use the EarthEcho Analysis Dictionary when relevant.
@@ -326,6 +365,16 @@ for msg in st.session_state.messages:
                 )
                 display_sources(msg.get("chunks", []))
 
+if "last_error" in st.session_state:
+    st.error(st.session_state.pop("last_error"))
+
+
+def _fail(message):
+    """Show an error after a rerun that re-enables the inputs."""
+    st.session_state["last_error"] = message
+    st.session_state["generating"] = False
+    st.rerun()
+
 
 OFF_TOPIC_REPLY = (
     "I'm PosAIdon, and I can only help with water quality: MonitorWater "
@@ -339,7 +388,9 @@ WATER_TERMS = re.compile(
     r"\b(water\w*|pollut\w*|contamin\w*|creeks?|rivers?|lakes?|streams?|ponds?|"
     r"estuar\w*|lagoons?|harbou?rs?|watersheds?|runoff|discharge\w*|outfalls?|"
     r"sewage|ph|oxygen|turbidity|nitrates?|phosphates?|salinity|coliform|"
-    r"monitoring|sites?)\b",
+    r"monitoring|sites?|data|dataset|records?|readings?|samples?|sampling|measurements?|"
+    r"macroinvertebrat\w*|invertebrat\w*|fish|algae|insects?|precipitation|rain\w*|snow|"
+    r"weather|land)\b",
     re.IGNORECASE,
 )
 
@@ -493,245 +544,263 @@ def token_stream(messages):
 
 # A question comes either from the chat box or from the "Analyze my readings" form.
 readings = st.session_state.pop("pending_readings", None)
-typed_prompt = st.chat_input("Ask about Water Quality...")
+st.chat_input(
+    "PosAIdon is answering…" if busy else "Ask about Water Quality...",
+    key="chat_prompt",
+    disabled=busy,
+    on_submit=_submit_chat,
+)
+typed_prompt = st.session_state.pop("queued_prompt", None)
 if typed_prompt:
     readings = None
 prompt = typed_prompt or (readings["message"] if readings else None)
 
 if prompt:
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.write(prompt)
-
     try:
-        with st.spinner("Searching Water Quality docs..."):
-            if readings:
-                # User-entered readings: banded in code, no CSV lookup or chart.
-                plan = {
-                    "standalone_question": prompt,
-                    "needs_csv": False,
-                    "task": "none",
-                    "parameters": [],
-                    "wants_chart": False,
-                    "source": "readings_form",
-                }
-                standalone_query = prompt
-                water_result = None
-            else:
-                # One AI call decides routing: standalone rewrite, whether CSV
-                # data is needed, which site/parameters, and whether to chart.
-                plan = interpret_question(
-                    st.session_state.messages[:-1],
-                    prompt,
-                )
-                standalone_query = plan["standalone_question"]
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.write(prompt)
 
-                # CSV statistics are computed whenever the question needs them,
-                # independent of whether a chart is shown.
-                water_result = analyze_question(standalone_query, plan)
-            print("QUERY:", standalone_query, flush=True)
-            print("RESULT KEYS:", list(water_result.keys()) if water_result else None, flush=True)
-            print("PLOTS:", len(water_result.get("plots", [])) if water_result else 0, flush=True)
-            print("CHART:", bool(water_result.get("chart")) if water_result else False, flush=True)
-            
-            # Show monitoring locations for a site-specific CSV question
-            # if water_result is not None and not water_result.get("context", "").startswith("Please include"):
-            #     from panalyze import _load, _find_site
-
-            #     site, error = _find_site(_load(), standalone_query)
-
-            #     if error is None and site is not None:
-            #         points = site[["latitude", "longitude"]].dropna().drop_duplicates()
-
-            #         if not points.empty:
-            #             with st.chat_message("assistant"):
-            #                 st.caption("Historical water-quality monitoring locations")
-            #                 st.map(points)
-
-            if water_result is not None and (
-                water_result.get("plots") or water_result.get("chart")
-            ):
-                st.session_state["last_water_query"] = standalone_query
-
-            # Clearly off-topic requests get a fixed decline: no search, no LLM.
-            # Safety net: anything mentioning water topics is never declined.
-            off_topic = plan.get("task") == "off_topic"
-            if off_topic and WATER_TERMS.search(prompt):
-                print("Router said off_topic but question mentions water topics; answering.", flush=True)
-                plan["task"] = "none"
-                off_topic = False
-
-            search_query = (
-                readings["search_query"] if readings
-                else rewrite_search_query(standalone_query)
-            )
-            retrieved = [] if off_topic else search(search_query, k=15)
-            reranked = rerank(search_query, retrieved)
-
-            print("All retrieved and reranked chunks:", flush=True)
-            for index, chunk in enumerate(reranked, start=1):
-                print(
-                    f"{index}. {chunk['title']} › {chunk.get('section', '')} | "
-                    f"distance: {chunk['score']:.3f} | "
-                    f"reranked: {chunk['rank_score']:.3f}",
-                    flush=True,
-                )
-
-            if not reranked and water_result is None and not off_topic:
-                st.error("No documentation chunks were returned by search.")
-                st.stop()
-
-            # Chunks are single sections now (~800 chars), so send a few more.
-            chunks = reranked[:8]
-
-            # Pin the exact Sheet 2 row(s) the question describes, so the answer
-            # quotes that row rather than blending single-parameter sections.
-            matched_combos = []
-            if not off_topic:
-                matched_combos = (
-                    readings["combinations"] if readings
-                    else combinations_in_text(standalone_query)
-                )
-                pinned = [pin for name in matched_combos if (pin := combination_chunk(name))]
-                if pinned:
-                    pinned_texts = {pin["text"] for pin in pinned}
-                    chunks = pinned + [c for c in chunks if c["text"] not in pinned_texts][:8 - len(pinned)]
-                print("MATCHED COMBINATIONS:", matched_combos, flush=True)
-
-            print(f"Original question: {prompt}", flush=True)
-            print(f"Rewritten search query: {search_query}", flush=True)
-
-            print("\nChunks being sent to the LLM:", flush=True)
-
-            for index, chunk in enumerate(chunks, start=1):
-                print(
-                    f"\n===== Chunk {index}: {chunk['title']} =====\n"
-                    f"Source: {chunk['source_url']}\n"
-                    f"Distance: {chunk['score']:.3f}\n"
-                    f"Reranked: {chunk['rank_score']:.3f}\n\n"
-                    f"{chunk['text']}\n",
-                    flush=True,
-                )
-
-    except BadRequestError as error:
-        print(f"Embedding gateway error: {error}", flush=True)
-        st.error(
-            "The embedding service is currently unavailable. "
-            "Please try again shortly."
-        )
-        st.stop()
-    
-    context = "\n\n---\n\n".join(f"[Source: {c['title']}]\n{c['text']}" for c in chunks)
-    if water_result is not None:
-        csv_context = water_result["context"]
-
-        context = (
-            "MONITORWATER CSV ANALYSIS:\n"
-            + csv_context
-            + "\n\n"
-            + context
-        )
-    if readings:
-        context = readings["context"] + "\n\n" + context
-    if matched_combos:
-        context = (
-            "MATCHED DICTIONARY COMBINATION ROW(S) (EarthEcho Sheet 2): "
-            + "; ".join(matched_combos)
-            + ". List that row's \"Potential issues (hypotheses)\" using exactly the names "
-            "written in it; do not add causes from single-parameter sections.\n\n"
-            + context
-        )
-    print("\n" + "=" * 80, flush=True)
-    print("FULL CONTEXT SENT TO LLM", flush=True)
-    print("=" * 80, flush=True)
-    print(context, flush=True)
-    print("=" * 80 + "\n", flush=True)
-
-    grounded = f"""
-
-    /no think
-
-    DOCUMENTATION:
-    {context}
-    If MONITORWATER CSV ANALYSIS is provided:
-    - Use the calculated statistics exactly.
-    - Do not invent measurements or trends.
-    - Explain sampling limitations when relevant.
-    - Cite the numerical data as MonitorWater historical observations.
-    - Do not claim that water is safe or unsafe based only on these measurements.
-    - When individual sampling dates are provided in MONITORWATER CSV ANALYSIS,
-    use those exact dates to answer the user's question.
-    - Do not claim that a date or measurement is unavailable when
-    it is explicitly included in the CSV analysis.
-
-    If USER-SUBMITTED READINGS are provided:
-    - Go through each reading and explain its assigned band using the
-    EarthEcho Analysis Dictionary.
-    - If a combination is listed, explain that interaction rule.
-    - Give possible causes as hypotheses, likely ecological effects,
-    and concrete re-testing next steps.
-    - Do not re-band values or claim the water is safe or unsafe.
-
-    QUESTION:
-    {prompt}
-    """
-    conversation_history = [
-        message
-        for message in st.session_state.messages[1:-1]
-        if message["role"] in {"user", "assistant"}
-    ]
-
-    messages_for_llm = [
-        system_prompt,
-        *conversation_history,
-        {
-            "role": "user",
-            "content": grounded,
-        },
-    ]
-
-    with st.chat_message("assistant"):
-        print("Calling LLM...", flush=True)
-        prompt_characters = sum(
-            len(message.get("content", ""))
-            for message in messages_for_llm
-        )
-
-        print(f"Messages sent: {len(messages_for_llm)}", flush=True)
-
-        print(f"Total prompt size: {prompt_characters} characters", flush=True)
         try:
-            with st.spinner("Generating answer..."):
-                if off_topic:
-                    answer = OFF_TOPIC_REPLY
-                    st.markdown(answer)
+            with st.spinner("Searching Water Quality docs..."):
+                if readings:
+                    # User-entered readings: banded in code, no CSV lookup or chart.
+                    plan = {
+                        "standalone_question": prompt,
+                        "needs_csv": False,
+                        "task": "none",
+                        "parameters": [],
+                        "wants_chart": False,
+                        "source": "readings_form",
+                    }
+                    standalone_query = prompt
+                    water_result = None
                 else:
-                    answer = st.write_stream(token_stream(messages_for_llm))
+                    # One AI call decides routing: standalone rewrite, whether CSV
+                    # data is needed, which site/parameters, and whether to chart.
+                    plan = interpret_question(
+                        st.session_state.messages[:-1],
+                        prompt,
+                    )
+                    standalone_query = plan["standalone_question"]
 
-                # Charts are shown when the router judged them useful.
-                display_charts(water_result, plan)
+                    # CSV statistics are computed whenever the question needs them,
+                    # independent of whether a chart is shown.
+                    water_result = analyze_question(standalone_query, plan)
+                print("QUERY:", standalone_query, flush=True)
+                print("RESULT KEYS:", list(water_result.keys()) if water_result else None, flush=True)
+                print("PLOTS:", len(water_result.get("plots", [])) if water_result else 0, flush=True)
+                print("CHART:", bool(water_result.get("chart")) if water_result else False, flush=True)
+            
+                # Show monitoring locations for a site-specific CSV question
+                # if water_result is not None and not water_result.get("context", "").startswith("Please include"):
+                #     from panalyze import _load, _find_site
 
-        except (APITimeoutError, httpx.ReadTimeout) as error:
-            print(f"LLM timeout: {error}", flush=True)
-            st.error(
-                "The model stopped responding before completing the answer. "
-                "Please try again."
+                #     site, error = _find_site(_load(), standalone_query)
+
+                #     if error is None and site is not None:
+                #         points = site[["latitude", "longitude"]].dropna().drop_duplicates()
+
+                #         if not points.empty:
+                #             with st.chat_message("assistant"):
+                #                 st.caption("Historical water-quality monitoring locations")
+                #                 st.map(points)
+
+                if water_result is not None and (
+                    water_result.get("plots") or water_result.get("chart")
+                ):
+                    st.session_state["last_water_query"] = standalone_query
+
+                # Clearly off-topic requests get a fixed decline: no search, no LLM.
+                # Safety net: anything mentioning water topics is never declined.
+                off_topic = plan.get("task") == "off_topic"
+                if off_topic and WATER_TERMS.search(prompt):
+                    print("Router said off_topic but question mentions water topics; answering.", flush=True)
+                    plan["task"] = "none"
+                    off_topic = False
+
+                search_query = (
+                    readings["search_query"] if readings
+                    else rewrite_search_query(standalone_query)
+                )
+                retrieved = [] if off_topic else search(search_query, k=15)
+                reranked = rerank(search_query, retrieved)
+
+                print("All retrieved and reranked chunks:", flush=True)
+                for index, chunk in enumerate(reranked, start=1):
+                    print(
+                        f"{index}. {chunk['title']} › {chunk.get('section', '')} | "
+                        f"distance: {chunk['score']:.3f} | "
+                        f"reranked: {chunk['rank_score']:.3f}",
+                        flush=True,
+                    )
+
+                if not reranked and water_result is None and not off_topic:
+                    _fail("No documentation chunks were returned by search.")
+
+                # Chunks are single sections now (~800 chars), so send a few more.
+                chunks = reranked[:8]
+
+                # Pin the exact Sheet 2 row(s) the question describes, so the answer
+                # quotes that row rather than blending single-parameter sections.
+                matched_combos = []
+                if not off_topic:
+                    matched_combos = (
+                        readings["combinations"] if readings
+                        else combinations_in_text(standalone_query)
+                    )
+                    pinned = [pin for name in matched_combos if (pin := combination_chunk(name))]
+                    if pinned:
+                        pinned_texts = {pin["text"] for pin in pinned}
+                        chunks = pinned + [c for c in chunks if c["text"] not in pinned_texts][:8 - len(pinned)]
+                    print("MATCHED COMBINATIONS:", matched_combos, flush=True)
+
+                print(f"Original question: {prompt}", flush=True)
+                print(f"Rewritten search query: {search_query}", flush=True)
+
+                print("\nChunks being sent to the LLM:", flush=True)
+
+                for index, chunk in enumerate(chunks, start=1):
+                    print(
+                        f"\n===== Chunk {index}: {chunk['title']} =====\n"
+                        f"Source: {chunk['source_url']}\n"
+                        f"Distance: {chunk['score']:.3f}\n"
+                        f"Reranked: {chunk['rank_score']:.3f}\n\n"
+                        f"{chunk['text']}\n",
+                        flush=True,
+                    )
+
+        except BadRequestError as error:
+            print(f"Embedding gateway error: {error}", flush=True)
+            _fail(
+                "The embedding service is currently unavailable. "
+                "Please try again shortly."
             )
-            st.stop()
+    
+        context = "\n\n---\n\n".join(f"[Source: {c['title']}]\n{c['text']}" for c in chunks)
+        if water_result is not None:
+            csv_context = water_result["context"]
 
-        except APIConnectionError as error:
-            print(f"LLM connection error: {error}", flush=True)
-            st.error("Could not connect to the LLM service.")
-            st.stop()
-        print("LLM finished", flush=True)
+            context = (
+                "MONITORWATER CSV ANALYSIS:\n"
+                + csv_context
+                + "\n\n"
+                + context
+            )
+        if readings:
+            context = readings["context"] + "\n\n" + context
+        if matched_combos:
+            context = (
+                "MATCHED DICTIONARY COMBINATION ROW(S) (EarthEcho Sheet 2): "
+                + "; ".join(matched_combos)
+                + ". List that row's \"Potential issues (hypotheses)\" using exactly the names "
+                "written in it; do not add causes from single-parameter sections.\n\n"
+                + context
+            )
+        print("\n" + "=" * 80, flush=True)
+        print("FULL CONTEXT SENT TO LLM", flush=True)
+        print("=" * 80, flush=True)
+        print(context, flush=True)
+        print("=" * 80 + "\n", flush=True)
 
-        display_sources(chunks)
+        grounded = f"""
 
-    st.session_state.messages.append({
-        "role": "assistant",
-        "content": answer,
-        "question": prompt,
-        "plan": plan,
-        "water_result": water_result,
-        "chunks": chunks
-    })
+        /no think
+
+        DOCUMENTATION:
+        {context}
+        If MONITORWATER CSV ANALYSIS is provided:
+        - Use the calculated statistics exactly.
+        - Do not invent measurements or trends.
+        - Explain sampling limitations when relevant.
+        - Cite the numerical data as MonitorWater historical observations.
+        - Do not claim that water is safe or unsafe based only on these measurements.
+        - When individual sampling dates are provided in MONITORWATER CSV ANALYSIS,
+        use those exact dates to answer the user's question.
+        - Do not claim that a date or measurement is unavailable when
+        it is explicitly included in the CSV analysis.
+
+        If USER-SUBMITTED READINGS are provided:
+        - Go through each reading and explain its assigned band using the
+        EarthEcho Analysis Dictionary.
+        - If a combination is listed, explain that interaction rule.
+        - Give possible causes as hypotheses, likely ecological effects,
+        and concrete re-testing next steps.
+        - Do not re-band values or claim the water is safe or unsafe.
+
+        QUESTION:
+        {prompt}
+        """
+        conversation_history = [
+            message
+            for message in st.session_state.messages[1:-1]
+            if message["role"] in {"user", "assistant"}
+        ]
+
+        messages_for_llm = [
+            system_prompt,
+            *conversation_history,
+            {
+                "role": "user",
+                "content": grounded,
+            },
+        ]
+
+        with st.chat_message("assistant"):
+            print("Calling LLM...", flush=True)
+            prompt_characters = sum(
+                len(message.get("content", ""))
+                for message in messages_for_llm
+            )
+
+            print(f"Messages sent: {len(messages_for_llm)}", flush=True)
+
+            print(f"Total prompt size: {prompt_characters} characters", flush=True)
+            try:
+                with st.spinner("Generating answer..."):
+                    if off_topic:
+                        answer = OFF_TOPIC_REPLY
+                        st.markdown(answer)
+                    else:
+                        answer = st.write_stream(token_stream(messages_for_llm))
+
+                    # Charts are shown when the router judged them useful.
+                    display_charts(water_result, plan)
+
+            except (APITimeoutError, httpx.ReadTimeout) as error:
+                print(f"LLM timeout: {error}", flush=True)
+                _fail(
+                    "The model stopped responding before completing the answer. "
+                    "Please try again."
+                )
+
+            except APIConnectionError as error:
+                print(f"LLM connection error: {error}", flush=True)
+                _fail("Could not connect to the LLM service.")
+            print("LLM finished", flush=True)
+
+            display_sources(chunks)
+
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": answer,
+            "question": prompt,
+            "plan": plan,
+            "water_result": water_result,
+            "chunks": chunks
+        })
+    except Exception as error:
+        # Any unexpected failure (e.g. the embedding service is unreachable):
+        # show it after a rerun so the inputs are enabled again. st.rerun/st.stop
+        # raise BaseException subclasses, so they are not caught here.
+        print(f"Unexpected error while answering: {error!r}", flush=True)
+        _fail(f"Something went wrong while answering ({type(error).__name__}). Please try again.")
+    finally:
+        # Never leave the page locked, even if something above raised.
+        st.session_state["generating"] = False
+    # Redraw with every input enabled; the answer is redrawn from history.
+    st.rerun()
+elif busy:
+    # Flag set but nothing to answer (e.g. an empty submit): unlock the page.
+    st.session_state["generating"] = False
+    st.rerun()

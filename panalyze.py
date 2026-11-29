@@ -43,6 +43,21 @@ PARAMETER_GROUPS = {
 KEY_TO_GROUP = {key: group for group, keys in PARAMETER_GROUPS.items() for key in keys}
 
 
+# Further form fields, used by the structured query engine (pquery.py).
+EXTRA_COLUMNS = [
+    "Recent precipitation at water testing site",
+    "Land surrounding water testing site",
+    "Do you have macroinvertebrate data?",
+    "Number of people in your group",
+    "Water Temperature (units)",
+    "Dissolved Oxygen (units)",
+    "Turbidity (units)",
+    "Nitrate (units)",
+    "air_temperature_c",
+    "turbidity_secchi_cm",
+]
+
+
 def _norm(s):
     return re.sub(r"[^a-z0-9]+", " ", str(s).lower()).strip()
 
@@ -51,7 +66,7 @@ def _load():
     # Keep as a normal function; Streamlit caches it at the application layer.
     if not CSV_PATH.is_file():
         raise FileNotFoundError(f"Missing dataset: {CSV_PATH}")
-    cols = ["Site visited", "Waterbody name", "Surface water type", "latitude", "longitude", "site_key", "monitoring_datetime", "monitoring_year", "quality_flag_count", "quality_flags", "Fecal Coliform", *[v[0] for v in PARAMETERS.values()]]
+    cols = ["Site visited", "Waterbody name", "Surface water type", "latitude", "longitude", "site_key", "monitoring_datetime", "monitoring_year", "quality_flag_count", "quality_flags", "Fecal Coliform", *[v[0] for v in PARAMETERS.values()], *EXTRA_COLUMNS]
     df = pd.read_csv(CSV_PATH, usecols=cols, low_memory=False)
     df["monitoring_datetime"] = pd.to_datetime(df["monitoring_datetime"], errors="coerce")
     df["monitoring_year"] = pd.to_numeric(df["monitoring_year"], errors="coerce")
@@ -575,6 +590,25 @@ def analyze_dataset_summary():
         f"freshwater): n={len(do_all):,}; median {do_all.median():.2f}. Many ppm kit readings are "
         "whole numbers, so ppm values cluster at kit steps."
     )
+    do_band, do_order = BAND_RULES["dissolved_oxygen_mg_l"]
+    mg_bands = do_mg.map(lambda v: do_band(v)[0]).value_counts()
+    ppm_bands = do_ppm.map(lambda v: do_band(v)[0]).value_counts()
+    lines.append(
+        "  Combined DO bands (PosAIdon policy: for dataset-wide DO band questions use these combined "
+        "counts and give the mg/L and ppm split): "
+        + "; ".join(
+            f"{b}: {int(mg_bands.get(b, 0) + ppm_bands.get(b, 0)):,} "
+            f"({int(mg_bands.get(b, 0)):,} mg/L + {int(ppm_bands.get(b, 0)):,} ppm)"
+            for b in do_order
+        )
+    )
+    ph_zero = int((df["ph_clean"] == 0).sum())
+    if ph_zero:
+        lines.append(
+            f"- pH readings of exactly 0: {ph_zero:,} "
+            f"({int(((df['ph_clean'] == 0) & df['quality_flags'].isna()).sum()):,} unflagged). "
+            "pH 0 is not physically plausible for natural water; likely data-entry errors."
+        )
 
     flags = (
         df["quality_flags"].dropna().astype(str)
@@ -611,6 +645,13 @@ def analyze_dataset_summary():
             f"water temp median {r.temp_median:.1f} °C; "
             f"DO median {r.do_median:.2f} mg/L (n={int(r.do_n):,})"
         )
+
+    from pquery import fields_line  # lazy: pquery imports this module
+    lines += [
+        "",
+        "DATASET FIELDS (every one of these exists in the CSV; never say the dataset does not record "
+        "them; breakdowns not shown above need a custom query): " + fields_line(),
+    ]
 
     lines += [
         "",
@@ -1167,6 +1208,18 @@ def _analyze_with_plan(question, plan):
 
     if task == "dataset_summary":
         return analyze_dataset_summary()
+
+    if task == "query":
+        from pquery import run_query, validate_spec  # lazy: pquery imports this module
+        spec = validate_spec(plan.get("query"))
+        if spec is None:
+            return analyze_dataset_summary()
+        only_site = (not spec["group_by"] and spec["filters"]
+                     and all(f["field"] == "site_name" and f["op"] == "eq" for f in spec["filters"]))
+        if not only_site:
+            return run_query(spec)
+        # A plain question about one named site: the site analysis has dates, bands and units.
+        task = "values"
 
     df = _load()
     site, error = _find_site(df, site_text)
