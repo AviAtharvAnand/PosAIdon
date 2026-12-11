@@ -21,7 +21,7 @@ client = OpenAI(api_key=os.environ["NRP_LLM_TOKEN"],
 
 st.set_page_config(page_title="PosAIdon", page_icon="🔱")
 st.title("🔱 PosAIdon", anchor = False)
-st.caption("Your AI-Power Water Quality Intelligence System.")
+st.caption("Your AI-Powered Water Quality Intelligence System.")
 
 # While an answer is generating, every input is disabled: any click or keystroke
 # would rerun the script and cut the answer off. Callbacks set the flag BEFORE
